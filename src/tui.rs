@@ -6,21 +6,42 @@ use crossterm::{
 };
 use ratatui::{
     backend::{Backend, CrosstermBackend},
-    layout::{Constraint, Direction, Layout},
+    layout::{Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, List, ListItem, ListState, Paragraph},
+    widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph},
     Terminal,
 };
 use crate::db::Database;
 use crate::crypto::CryptoManager;
 use arboard::Clipboard;
+use chrono::Utc;
+
+#[derive(PartialEq)]
+pub enum InputMode {
+    Normal,
+    Editing,
+    Deleting,
+}
+
+pub struct EditState {
+    pub id: String,
+    pub title: String,
+    pub username: String,
+    pub password: String,
+    pub url: String,
+    pub notes: String,
+    pub active_field: usize, // 0: Title, 1: Username, 2: Password, 3: Url, 4: Notes
+}
 
 pub struct App<'a> {
+    db: &'a Database,
     crypto: &'a CryptoManager,
     items: Vec<crate::models::PasswordEntry>,
     state: ListState,
     status: Option<(String, Instant)>,
+    input_mode: InputMode,
+    edit_state: Option<EditState>,
 }
 
 impl<'a> App<'a> {
@@ -31,10 +52,13 @@ impl<'a> App<'a> {
             state.select(Some(0));
         }
         App {
+            db,
             crypto,
             items,
             state,
             status: None,
+            input_mode: InputMode::Normal,
+            edit_state: None,
         }
     }
 
@@ -75,6 +99,76 @@ impl<'a> App<'a> {
     pub fn set_status(&mut self, msg: String) {
         self.status = Some((msg, Instant::now()));
     }
+
+    pub fn refresh_list(&mut self) {
+        self.items = self.db.list_entries().unwrap_or_default();
+        if self.items.is_empty() {
+            self.state.select(None);
+        } else if let Some(selected) = self.state.selected() {
+            if selected >= self.items.len() {
+                self.state.select(Some(self.items.len() - 1));
+            }
+        } else {
+            self.state.select(Some(0));
+        }
+    }
+
+    pub fn enter_edit_mode(&mut self) {
+        if let Some(selected) = self.state.selected() {
+            if let Some(item) = self.items.get(selected) {
+                 let password = self.crypto.decrypt(&item.encrypted_password).unwrap_or_default();
+                 self.edit_state = Some(EditState {
+                     id: item.id.clone(),
+                     title: item.title.clone(),
+                     username: item.username.clone(),
+                     password,
+                     url: item.url.clone().unwrap_or_default(),
+                     notes: item.notes.clone().unwrap_or_default(),
+                     active_field: 0,
+                 });
+                 self.input_mode = InputMode::Editing;
+            }
+        }
+    }
+
+    pub fn save_edit(&mut self) {
+        if let Some(edit) = &self.edit_state {
+            let encrypted_password = self.crypto.encrypt(&edit.password).unwrap_or_default();
+            let entry = crate::models::PasswordEntry {
+                id: edit.id.clone(),
+                title: edit.title.clone(),
+                username: edit.username.clone(),
+                encrypted_password,
+                url: Some(edit.url.clone()),
+                notes: Some(edit.notes.clone()),
+                created_at: Utc::now(), // Not used in update
+                updated_at: Utc::now(),
+            };
+            
+            if let Err(e) = self.db.update_entry(&entry) {
+                self.set_status(format!("Update failed: {}", e));
+            } else {
+                self.set_status("Entry updated".to_string());
+                self.input_mode = InputMode::Normal;
+                self.edit_state = None;
+                self.refresh_list();
+            }
+        }
+    }
+
+    pub fn delete_current_entry(&mut self) {
+        if let Some(selected) = self.state.selected() {
+            if let Some(item) = self.items.get(selected) {
+                if let Err(e) = self.db.delete_entry(&item.id) {
+                    self.set_status(format!("Delete failed: {}", e));
+                } else {
+                    self.set_status("Entry deleted".to_string());
+                    self.refresh_list();
+                }
+            }
+        }
+        self.input_mode = InputMode::Normal;
+    }
 }
 
 pub fn run_tui(db: &Database, crypto: &CryptoManager) -> Result<(), Box<dyn Error>> {
@@ -112,34 +206,147 @@ fn run_app<B: Backend>(terminal: &mut Terminal<B>, mut app: App) -> io::Result<(
         terminal.draw(|f| ui(f, &mut app))?;
 
         if let Event::Key(key) = event::read()? {
-            match key.code {
-                KeyCode::Char('q') => return Ok(()),
-                KeyCode::Down => app.next(),
-                KeyCode::Up => app.previous(),
-                KeyCode::Char('c') => {
-                     if let Some(selected) = app.state.selected() {
-                        if let Some(item) = app.items.get(selected) {
-                            if let Ok(decrypted) = app.crypto.decrypt(&item.encrypted_password) {
-                                 match Clipboard::new() {
-                                     Ok(mut clipboard) => {
-                                         if let Err(_) = clipboard.set_text(decrypted) {
-                                             app.set_status("Failed to copy".to_string());
-                                         } else {
-                                             app.set_status("Password copied!".to_string());
-                                         }
-                                     },
-                                     Err(_) => app.set_status("Clipboard init failed".to_string()),
-                                 }
-                            } else {
-                                app.set_status("Decryption failed".to_string());
+            match app.input_mode {
+                InputMode::Normal => match key.code {
+                    KeyCode::Char('q') => return Ok(()),
+                    KeyCode::Down => app.next(),
+                    KeyCode::Up => app.previous(),
+                    KeyCode::Char('c') => {
+                         if let Some(selected) = app.state.selected() {
+                            if let Some(item) = app.items.get(selected) {
+                                if let Ok(decrypted) = app.crypto.decrypt(&item.encrypted_password) {
+                                     match Clipboard::new() {
+                                         Ok(mut clipboard) => {
+                                             if let Err(_) = clipboard.set_text(decrypted) {
+                                                 app.set_status("Failed to copy".to_string());
+                                             } else {
+                                                 app.set_status("Password copied!".to_string());
+                                             }
+                                         },
+                                         Err(_) => app.set_status("Clipboard init failed".to_string()),
+                                     }
+                                } else {
+                                    app.set_status("Decryption failed".to_string());
+                                }
                             }
                         }
                     }
+                    KeyCode::Char('d') => {
+                        if app.state.selected().is_some() {
+                             app.input_mode = InputMode::Deleting;
+                        }
+                    }
+                    KeyCode::Char('e') => {
+                        app.enter_edit_mode();
+                    }
+                    _ => {}
+                },
+                InputMode::Deleting => match key.code {
+                    KeyCode::Char('y') | KeyCode::Enter => {
+                        app.delete_current_entry();
+                    }
+                    KeyCode::Char('n') | KeyCode::Esc => {
+                        app.input_mode = InputMode::Normal;
+                    }
+                    _ => {}
+                },
+                InputMode::Editing => {
+                    // We need to clone the edit state or find a way to mutate it while calling methods on app
+                    // Since save_edit borrows app mutably, we can't hold a reference to edit_state while calling it.
+                    // So we handle keys that don't need app methods first.
+                    
+                    let mut save = false;
+                    let mut cancel = false;
+                    
+                    if let Some(edit) = &mut app.edit_state {
+                         match key.code {
+                            KeyCode::Esc => cancel = true,
+                            KeyCode::Enter => save = true,
+                            KeyCode::Tab => {
+                                edit.active_field = (edit.active_field + 1) % 5;
+                            }
+                            KeyCode::BackTab => {
+                                if edit.active_field == 0 {
+                                    edit.active_field = 4;
+                                } else {
+                                    edit.active_field -= 1;
+                                }
+                            }
+                            KeyCode::Backspace | KeyCode::Delete => {
+                                let target = match edit.active_field {
+                                    0 => &mut edit.title,
+                                    1 => &mut edit.username,
+                                    2 => &mut edit.password, // Explicitly ensuring this path exists and is correct
+                                    3 => &mut edit.url,
+                                    4 => &mut edit.notes,
+                                    _ => &mut edit.title,
+                                };
+                                target.pop();
+                            }
+                            KeyCode::Char(c) => {
+                                // Handle backspace characters that might be sent as Chars
+                                if c == '\x08' || c == '\x7f' {
+                                    let target = match edit.active_field {
+                                        0 => &mut edit.title,
+                                        1 => &mut edit.username,
+                                        2 => &mut edit.password,
+                                        3 => &mut edit.url,
+                                        4 => &mut edit.notes,
+                                        _ => &mut edit.title,
+                                    };
+                                    target.pop();
+                                } else {
+                                let target = match edit.active_field {
+                                    0 => &mut edit.title,
+                                    1 => &mut edit.username,
+                                    2 => &mut edit.password, // Explicitly ensuring this path exists and is correct
+                                    3 => &mut edit.url,
+                                    4 => &mut edit.notes,
+                                    _ => &mut edit.title,
+                                };
+                                target.push(c);
+                                }
+                            }
+                            _ => {}
+                         }
+                    }
+                    
+                    if save {
+                        app.save_edit();
+                    } else if cancel {
+                        app.input_mode = InputMode::Normal;
+                        app.edit_state = None;
+                    }
                 }
-                _ => {}
             }
         }
     }
+}
+
+fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
+    let popup_layout = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints(
+            [
+                Constraint::Percentage((100 - percent_y) / 2),
+                Constraint::Percentage(percent_y),
+                Constraint::Percentage((100 - percent_y) / 2),
+            ]
+            .as_ref(),
+        )
+        .split(r);
+
+    Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints(
+            [
+                Constraint::Percentage((100 - percent_x) / 2),
+                Constraint::Percentage(percent_x),
+                Constraint::Percentage((100 - percent_x) / 2),
+            ]
+            .as_ref(),
+        )
+        .split(popup_layout[1])[1]
 }
 
 fn ui(f: &mut ratatui::Frame, app: &mut App) {
@@ -164,7 +371,7 @@ fn ui(f: &mut ratatui::Frame, app: &mut App) {
         .collect();
 
     let items = List::new(items)
-        .block(Block::default().borders(Borders::ALL).title("Passwords (q: quit, c: copy password)"))
+        .block(Block::default().borders(Borders::ALL).title("Passwords (q: quit, c: copy, d: delete, e: edit)"))
         .highlight_style(Style::default().add_modifier(Modifier::BOLD).bg(Color::DarkGray))
         .highlight_symbol(">> ");
 
@@ -198,6 +405,65 @@ fn ui(f: &mut ratatui::Frame, app: &mut App) {
              let status_bar = Paragraph::new(Span::styled(msg, Style::default().bg(Color::Blue).fg(Color::White)))
                 .block(Block::default().borders(Borders::NONE));
              f.render_widget(status_bar, chunks[1]);
+        }
+    }
+    
+    // Popups
+    if app.input_mode == InputMode::Deleting {
+        let block = Block::default().title("Delete Entry?").borders(Borders::ALL);
+        let area = centered_rect(60, 20, f.size());
+        f.render_widget(Clear, area);
+        let text = Paragraph::new("Are you sure you want to delete this entry?\n(y/Enter) Yes, (n/Esc) No")
+            .block(block)
+            .alignment(ratatui::layout::Alignment::Center);
+        f.render_widget(text, area);
+    }
+    
+    if let InputMode::Editing = app.input_mode {
+        if let Some(edit) = &app.edit_state {
+            let area = centered_rect(80, 80, f.size());
+            f.render_widget(Clear, area);
+            let block = Block::default().title("Edit Entry").borders(Borders::ALL);
+            f.render_widget(block, area);
+            
+            let inner_area = Layout::default()
+                .direction(Direction::Vertical)
+                .margin(1)
+                .constraints([Constraint::Min(0)].as_ref())
+                .split(area)[0];
+
+            let layout = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints([
+                    Constraint::Length(3), // Title
+                    Constraint::Length(3), // Username
+                    Constraint::Length(3), // Password
+                    Constraint::Length(3), // URL
+                    Constraint::Length(3), // Notes
+                    Constraint::Min(1), // Help
+                ].as_ref())
+                .split(inner_area);
+
+            let create_block = |title, active| {
+                Block::default()
+                    .borders(Borders::ALL)
+                    .title(title)
+                    .style(if active { Style::default().fg(Color::Yellow) } else { Style::default() })
+            };
+
+            f.render_widget(Paragraph::new(edit.title.as_str()).block(create_block("Title", edit.active_field == 0)), layout[0]);
+            f.render_widget(Paragraph::new(edit.username.as_str()).block(create_block("Username", edit.active_field == 1)), layout[1]);
+            
+            // For the password field, we must use the raw string to ensure it's editable and visible as is
+            // The user specifically wants to be able to delete and retype it.
+            let password_content = edit.password.as_str();
+            f.render_widget(Paragraph::new(password_content).block(create_block("Password", edit.active_field == 2)), layout[2]);
+            
+            f.render_widget(Paragraph::new(edit.url.as_str()).block(create_block("URL", edit.active_field == 3)), layout[3]);
+            f.render_widget(Paragraph::new(edit.notes.as_str()).block(create_block("Notes", edit.active_field == 4)), layout[4]);
+            
+            let debug_info = format!("Tab: Next field, Enter: Save, Esc: Cancel | Active: {} | PassLen: {}", edit.active_field, edit.password.len());
+            f.render_widget(Paragraph::new(debug_info), layout[5]);
         }
     }
 }

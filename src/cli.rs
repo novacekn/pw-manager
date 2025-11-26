@@ -2,9 +2,14 @@ use clap::{Parser, Subcommand, Args};
 
 #[derive(Parser)]
 #[command(author, version, about, long_about = None)]
+#[command(disable_version_flag = true)] // Disable default -V
 pub struct Cli {
     #[command(subcommand)]
     pub command: Option<Commands>,
+
+    /// Print version information
+    #[arg(short = 'v', long = "version", action = clap::ArgAction::Version)]
+    pub version_flag: Option<bool>,
 }
 
 #[derive(Subcommand)]
@@ -29,6 +34,10 @@ pub enum Commands {
     Tui,
     /// Initialize the database (set master password)
     Init,
+    /// Change master password (requires old password)
+    ChangePassword,
+    /// Reset master password (requires root/sudo, data loss warning if no old password known)
+    ResetPassword,
 }
 
 #[derive(Args)]

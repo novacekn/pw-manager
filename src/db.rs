@@ -113,6 +113,11 @@ impl Database {
         Ok(())
     }
 
+    pub fn delete_all_entries(&self) -> Result<()> {
+        self.conn.execute("DELETE FROM passwords", [])?;
+        Ok(())
+    }
+
     pub fn delete_entry(&self, id: &str) -> Result<()> {
         self.conn.execute(
             "DELETE FROM passwords WHERE id = ?1",

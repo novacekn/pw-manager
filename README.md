@@ -7,10 +7,11 @@ A secure CLI password manager written in Rust.
 - **Secure Storage**: Uses AES-256-GCM encryption for passwords and Argon2id for key derivation.
 - **SQLite Backend**: Stores data in a local SQLite database.
 - **CLI Interface**: Add, list, edit, delete, and search passwords.
-- **TUI Mode**: Interactive terminal user interface for browsing passwords.
+- **TUI Mode**: Interactive terminal user interface for browsing, editing, and managing passwords.
 - **Clipboard Support**: Copy passwords and keys directly to clipboard.
 - **Password Generation**: Generate strong random passwords.
 - **Secret Key Generation**: Generate random secret keys.
+- **Password Management**: Change master password securely, or reset it (with data loss) if forgotten.
 - **Configuration**: Configurable via `~/.config/pw_manager/pw_manager.conf`.
 
 ## Installation
@@ -41,6 +42,21 @@ chmod +x install.sh
 ## Usage
 
 Once installed as `pwm`, you can run commands directly.
+
+### General
+
+- **Help**:
+  ```bash
+  pwm -h
+  # or
+  pwm --help
+  ```
+- **Version**:
+  ```bash
+  pwm -v
+  # or
+  pwm --version
+  ```
 
 ### Initialization
 
@@ -87,6 +103,18 @@ pwm init
   pwm delete <ID>
   ```
 
+- **Change Master Password**:
+  Safely change your master password (requires old password):
+  ```bash
+  pwm change-password
+  ```
+
+- **Reset Master Password**:
+  **WARNING**: Wipes all data. Use this if you forgot your master password. Requires root/sudo privileges.
+  ```bash
+  sudo pwm reset-password
+  ```
+
 - **Generate a password** (no storage):
   Print to screen:
   ```bash
@@ -115,6 +143,11 @@ pwm init
   **Controls**:
   - `Up`/`Down`: Navigate list
   - `c`: Copy password of selected entry to clipboard
+  - `d`: Delete selected entry
+  - `e`: Edit selected entry
+    - `Tab`: Navigate fields
+    - `Enter`: Save changes
+    - `Esc`: Cancel edit
   - `q`: Quit
 
 ## Configuration
