@@ -142,6 +142,7 @@ pwm init
   ```
   **Controls**:
   - `Up`/`Down`: Navigate list
+  - `a`: Add a new entry
   - `c`: Copy password of selected entry to clipboard
   - `d`: Delete selected entry
   - `e`: Edit selected entry
