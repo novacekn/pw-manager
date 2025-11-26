@@ -17,10 +17,13 @@ use crate::crypto::CryptoManager;
 use arboard::Clipboard;
 use chrono::Utc;
 
+use uuid::Uuid;
+
 #[derive(PartialEq)]
 pub enum InputMode {
     Normal,
     Editing,
+    Adding,
     Deleting,
 }
 
@@ -131,6 +134,19 @@ impl<'a> App<'a> {
         }
     }
 
+    pub fn enter_add_mode(&mut self) {
+        self.edit_state = Some(EditState {
+            id: Uuid::new_v4().to_string(),
+            title: String::new(),
+            username: String::new(),
+            password: String::new(),
+            url: String::new(),
+            notes: String::new(),
+            active_field: 0,
+        });
+        self.input_mode = InputMode::Adding;
+    }
+
     pub fn save_edit(&mut self) {
         if let Some(edit) = &self.edit_state {
             let encrypted_password = self.crypto.encrypt(&edit.password).unwrap_or_default();
@@ -141,14 +157,19 @@ impl<'a> App<'a> {
                 encrypted_password,
                 url: Some(edit.url.clone()),
                 notes: Some(edit.notes.clone()),
-                created_at: Utc::now(), // Not used in update
+                created_at: Utc::now(), // Not used in update, but required
                 updated_at: Utc::now(),
             };
             
-            if let Err(e) = self.db.update_entry(&entry) {
-                self.set_status(format!("Update failed: {}", e));
+            let result = match self.input_mode {
+                InputMode::Adding => self.db.add_entry(&entry),
+                _ => self.db.update_entry(&entry),
+            };
+
+            if let Err(e) = result {
+                self.set_status(format!("Save failed: {}", e));
             } else {
-                self.set_status("Entry updated".to_string());
+                self.set_status(if self.input_mode == InputMode::Adding { "Entry added".to_string() } else { "Entry updated".to_string() });
                 self.input_mode = InputMode::Normal;
                 self.edit_state = None;
                 self.refresh_list();
@@ -239,6 +260,9 @@ fn run_app<B: Backend>(terminal: &mut Terminal<B>, mut app: App) -> io::Result<(
                     KeyCode::Char('e') => {
                         app.enter_edit_mode();
                     }
+                    KeyCode::Char('a') => {
+                        app.enter_add_mode();
+                    }
                     _ => {}
                 },
                 InputMode::Deleting => match key.code {
@@ -250,7 +274,7 @@ fn run_app<B: Backend>(terminal: &mut Terminal<B>, mut app: App) -> io::Result<(
                     }
                     _ => {}
                 },
-                InputMode::Editing => {
+                InputMode::Editing | InputMode::Adding => {
                     // We need to clone the edit state or find a way to mutate it while calling methods on app
                     // Since save_edit borrows app mutably, we can't hold a reference to edit_state while calling it.
                     // So we handle keys that don't need app methods first.
@@ -371,7 +395,7 @@ fn ui(f: &mut ratatui::Frame, app: &mut App) {
         .collect();
 
     let items = List::new(items)
-        .block(Block::default().borders(Borders::ALL).title("Passwords (q: quit, c: copy, d: delete, e: edit)"))
+        .block(Block::default().borders(Borders::ALL).title("Passwords (q: quit, c: copy, d: delete, e: edit, a: add)"))
         .highlight_style(Style::default().add_modifier(Modifier::BOLD).bg(Color::DarkGray))
         .highlight_symbol(">> ");
 
@@ -419,11 +443,12 @@ fn ui(f: &mut ratatui::Frame, app: &mut App) {
         f.render_widget(text, area);
     }
     
-    if let InputMode::Editing = app.input_mode {
+    if let InputMode::Editing | InputMode::Adding = app.input_mode {
         if let Some(edit) = &app.edit_state {
             let area = centered_rect(80, 80, f.size());
             f.render_widget(Clear, area);
-            let block = Block::default().title("Edit Entry").borders(Borders::ALL);
+            let title = if app.input_mode == InputMode::Adding { "Add Entry" } else { "Edit Entry" };
+            let block = Block::default().title(title).borders(Borders::ALL);
             f.render_widget(block, area);
             
             let inner_area = Layout::default()
